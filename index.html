@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hand Tracking Dandelions</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: sans-serif;
+        }
+        /* Container holds both video and canvas perfectly aligned */
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        /* Video is mirrored and fills the screen */
+        #webcam {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect */
+            z-index: 1;
+        }
+        /* Canvas sits on top of the video */
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+            pointer-events: none; /* Lets you click through to video if needed */
+        }
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            z-index: 10;
+            font-size: 1.2rem;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+        }
+        #top-link {
+            position: fixed;
+            top: calc(16px + 2cm);
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            display: inline-block;
+            padding: 12px 24px;
+            border-radius: 999px;
+            color: #ffffff;
+            text-decoration: none;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            background: linear-gradient(90deg, #ff5f6d, #ffc371, #7bffb2, #62c8ff, #c18bff);
+            background-size: 220% 220%;
+            box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+            border: 1px solid rgba(255, 255, 255, 0.45);
+            backdrop-filter: blur(3px);
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+            animation: linkGradientShift 3.8s ease infinite;
+        }
+        #top-link:hover {
+            transform: translateX(-50%) translateY(-2px);
+            box-shadow: 0 14px 30px rgba(0, 0, 0, 0.45);
+        }
+        @keyframes linkGradientShift {
+            0% {
+                background-position: 0% 50%;
+            }
+            50% {
+                background-position: 100% 50%;
+            }
+            100% {
+                background-position: 0% 50%;
+            }
+        }
+    </style>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <a id="top-link" href="https://www.instagram.com/erro_rcodee/" target="_blank" rel="noopener noreferrer">ERRO_RCODEE</a>
+
+    <div id="loading">Loading AI Hand Tracker...</div>
+
+    <div id="container">
+        <video id="webcam" autoplay playsinline></video>
+        <div id="canvas-container"></div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+
+        // --- 1. DOM Elements ---
+        const video = document.getElementById('webcam');
+        const canvasContainer = document.getElementById('canvas-container');
+        const loadingText = document.getElementById('loading');
+
+        // --- 2. Three.js Setup (Transparent Background) ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 10;
+
+        // alpha: true allows the webcam video to show through
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        canvasContainer.appendChild(renderer.domElement);
+
+        // --- 3. Dandelion Cluster Setup ---
+        const dandelionCluster = new THREE.Group();
+        dandelionCluster.visible = false; // Hidden until two hands appear
+        scene.add(dandelionCluster);
+
+        // Material engineered for a "glowing" look without post-processing
+        const lineMaterial = new THREE.LineBasicMaterial({
+            color: 0xcceeff,
+            transparent: true,
+            opacity: 0.8,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+
+        const coreMaterial = new THREE.PointsMaterial({
+            color: 0xffffff,
+            size: 0.5,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+
+        const CLUSTER_Y_OFFSET = 0.8;
+        const BLOW_COOLDOWN_MS = 900;
+        const MIN_ONE_FINGER_FRAMES = 4;
+        let interactionMode = 'idle';
+        let blowTriggered = false;
+        let lastBlowAt = 0;
+        let oneFingerStableFrames = 0;
+        let lockedAttractPos = new THREE.Vector3(0, 0, 0);
+
+        function createDandelionSeed() {
+            const group = new THREE.Group();
+            const points = [];
+            const numSpikes = 40; // Seeds per cluster node
+            
+            for(let i = 0; i < numSpikes; i++) {
+                points.push(0, 0, 0);
+                const phi = Math.acos(-1 + (2 * i) / numSpikes);
+                const theta = Math.sqrt(numSpikes * Math.PI) * phi;
+                const r = 0.5 + Math.random() * 0.5; 
+                points.push(
+                    r * Math.cos(theta) * Math.sin(phi),
+                    r * Math.sin(theta) * Math.sin(phi),
+                    r * Math.cos(phi)
+                );
+            }
+
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+            group.add(new THREE.LineSegments(geometry, lineMaterial));
+            
+            const coreGeometry = new THREE.BufferGeometry();
+            coreGeometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3));
+            group.add(new THREE.Points(coreGeometry, coreMaterial));
+
+            return group;
+        }
+
+        function distance3D(a, b) {
+            const dx = a.x - b.x;
+            const dy = a.y - b.y;
+            const dz = (a.z || 0) - (b.z || 0);
+            return Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+        function getFingerExtensionState(landmarks) {
+            const wrist = landmarks[0];
+            const fingerPairs = [
+                { tip: 4, pip: 3 },
+                { tip: 8, pip: 6 },
+                { tip: 12, pip: 10 },
+                { tip: 16, pip: 14 },
+                { tip: 20, pip: 18 }
+            ];
+
+            const states = [];
+            for (let i = 0; i < fingerPairs.length; i++) {
+                const finger = fingerPairs[i];
+                const tipDist = distance3D(landmarks[finger.tip], wrist);
+                const pipDist = distance3D(landmarks[finger.pip], wrist);
+                states.push(tipDist > pipDist + 0.02);
+            }
+            return {
+                thumb: states[0],
+                index: states[1],
+                middle: states[2],
+                ring: states[3],
+                pinky: states[4]
+            };
+        }
+
+        function classifyHandPose(landmarks) {
+            const fingerState = getFingerExtensionState(landmarks);
+            const extendedCount = [
+                fingerState.thumb,
+                fingerState.index,
+                fingerState.middle,
+                fingerState.ring,
+                fingerState.pinky
+            ].filter(Boolean).length;
+
+            const indexOnly = fingerState.index && !fingerState.middle && !fingerState.ring && !fingerState.pinky;
+            return {
+                extendedCount,
+                isOpenPalm: extendedCount >= 4,
+                isFist: !fingerState.index && !fingerState.middle && !fingerState.ring && !fingerState.pinky,
+                isOneFinger: indexOnly,
+                fingerState
+            };
+        }
+
+        function getOpenPalmFocusPoint(landmarks) {
+            // Shift target from wrist toward finger bases so stack sits around fingers.
+            const palmCenterX = (landmarks[5].x + landmarks[9].x + landmarks[13].x + landmarks[17].x) / 4;
+            const palmCenterY = (landmarks[5].y + landmarks[9].y + landmarks[13].y + landmarks[17].y) / 4;
+            const fingerCenterX = (landmarks[8].x + landmarks[12].x + landmarks[16].x + landmarks[20].x) / 4;
+            const fingerCenterY = (landmarks[8].y + landmarks[12].y + landmarks[16].y + landmarks[20].y) / 4;
+
+            return {
+                x: THREE.MathUtils.lerp(palmCenterX, fingerCenterX, 0.35),
+                y: THREE.MathUtils.lerp(palmCenterY, fingerCenterY, 0.35)
+            };
+        }
+
+        function updateSeedFormation(targetTightness) {
+            dandelionCluster.children.forEach((seed) => {
+                seed.userData.baseX = THREE.MathUtils.lerp(seed.userData.baseX, seed.userData.initialBaseX * targetTightness, 0.08);
+                seed.userData.baseY = THREE.MathUtils.lerp(seed.userData.baseY, seed.userData.initialBaseY * targetTightness, 0.08);
+                seed.userData.baseZ = THREE.MathUtils.lerp(seed.userData.baseZ, seed.userData.initialBaseZ * targetTightness, 0.08);
+            });
+        }
+
+        function triggerFlyAway(blowWorldPos) {
+            dandelionCluster.children.forEach((seed) => {
+                const awayFromBlow = dandelionCluster.position.clone().sub(blowWorldPos).normalize();
+                const radial = seed.position.clone().normalize();
+                const randomDrift = new THREE.Vector3(
+                    (Math.random() - 0.5) * 0.9,
+                    (Math.random() - 0.5) * 0.9,
+                    (Math.random() - 0.5) * 0.9
+                ).normalize();
+
+                const flyDir = awayFromBlow.add(radial).add(randomDrift).normalize();
+                seed.userData.velocity.copy(flyDir.multiplyScalar(0.05 + Math.random() * 0.06));
+                seed.userData.isFlying = true;
+            });
+        }
+
+        // Build a puffball cluster out of multiple seeds
+        for (let i = 0; i < 40; i++) {
+            const seed = createDandelionSeed();
+            seed.position.set(
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 2
+            );
+            // Give them random rotation speeds for the animation
+            seed.userData = {
+                rx: (Math.random() - 0.5) * 0.02,
+                ry: (Math.random() - 0.5) * 0.02,
+                rz: (Math.random() - 0.5) * 0.02,
+                baseX: seed.position.x,
+                baseY: seed.position.y,
+                baseZ: seed.position.z
+                ,
+                initialBaseX: seed.position.x,
+                initialBaseY: seed.position.y,
+                initialBaseZ: seed.position.z,
+                velocity: new THREE.Vector3(0, 0, 0),
+                isFlying: false
+            };
+            dandelionCluster.add(seed);
+        }
+
+        // --- 4. Webcam & Hand Tracking Setup ---
+        let handLandmarker;
+        let webcamRunning = false;
+        let lastVideoTime = -1;
+
+        async function initAI() {
+            const vision = await FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm"
+            );
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: {
+                    modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                    delegate: "GPU"
+                },
+                runningMode: "VIDEO",
+                numHands: 2 // We specifically need 2 hands
+            });
+
+            startWebcam();
+        }
+
+        function startWebcam() {
+            navigator.mediaDevices.getUserMedia({ 
+                video: { 
+                    width: { ideal: 3840 }, 
+                    height: { ideal: 2160 }, 
+                    frameRate: { ideal: 60 } 
+                } 
+            }).then((stream) => {
+                video.srcObject = stream;
+                video.addEventListener("loadeddata", () => {
+                    webcamRunning = true;
+                    loadingText.style.display = "none"; // Hide loading text
+                    animate(); // Start the loop
+                });
+            });
+        }
+
+        initAI();
+
+        // Helper to map 2D screen coordinates to 3D space
+        function mapScreenToWorld(normalizedX, normalizedY) {
+            // Because video is mirrored via CSS, we must invert the X coordinate from the AI
+            const screenX = -((normalizedX - 0.5) * 2);
+            const screenY = -((normalizedY - 0.5) * 2);
+            
+            const vector = new THREE.Vector3(screenX, screenY, 0.5);
+            vector.unproject(camera);
+            
+            const dir = vector.sub(camera.position).normalize();
+            // Project out to a fixed depth (z = 0 relative to scene center)
+            const distance = -camera.position.z / dir.z; 
+            return camera.position.clone().add(dir.multiplyScalar(distance));
+        }
+
+        // --- 5. Main Animation & Logic Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = performance.now() * 0.001;
+
+            // Animate the cluster internally so it looks alive
+            if (dandelionCluster.visible) {
+                dandelionCluster.children.forEach((seed, index) => {
+                    if (seed.userData.isFlying) {
+                        seed.position.add(seed.userData.velocity);
+                        seed.userData.velocity.multiplyScalar(0.985);
+
+                        if (interactionMode === 'normal') {
+                            const regroupTarget = new THREE.Vector3(seed.userData.baseX, seed.userData.baseY, seed.userData.baseZ);
+                            seed.position.lerp(regroupTarget, 0.035);
+                            if (seed.userData.velocity.length() < 0.003 && seed.position.distanceTo(regroupTarget) < 0.07) {
+                                seed.userData.isFlying = false;
+                            }
+                        }
+                        return;
+                    }
+
+                    seed.rotation.x += seed.userData.rx;
+                    seed.rotation.y += seed.userData.ry;
+                    seed.rotation.z += seed.userData.rz;
+
+                    seed.position.x = seed.userData.baseX + Math.cos(time * 12 + index) * 0.03;
+                    seed.position.y = seed.userData.baseY + Math.sin(time * 15 + index) * 0.03;
+                    seed.position.z = seed.userData.baseZ + Math.sin(time * 10 + index) * 0.03;
+                });
+                dandelionCluster.rotation.y += 0.005;
+            }
+
+            // Run Hand Tracking
+            if (webcamRunning && video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
+                const results = handLandmarker.detectForVideo(video, performance.now());
+
+                // Check if exactly 2 hands are detected
+                if (results.landmarks && results.landmarks.length === 2) {
+                    dandelionCluster.visible = true;
+
+                    const handStates = results.landmarks.map((handLandmarks) => ({
+                        landmarks: handLandmarks,
+                        pose: classifyHandPose(handLandmarks)
+                    }));
+
+                    const openHands = handStates.filter((h) => h.pose.isOpenPalm);
+                    const fistHands = handStates.filter((h) => h.pose.isFist);
+                    const oneFingerHands = handStates.filter((h) => h.pose.isOneFinger && !h.pose.isOpenPalm);
+
+                    // Get the center point of both hands (using wrist/landmark 0 as reference)
+                    const hand1 = results.landmarks[0][0]; 
+                    const hand2 = results.landmarks[1][0];
+
+                    if (openHands.length === 2) {
+                        interactionMode = 'normal';
+                        blowTriggered = false;
+                        oneFingerStableFrames = 0;
+                        lockedAttractPos.copy(dandelionCluster.position);
+                        updateSeedFormation(1.0);
+
+                        const midX = (hand1.x + hand2.x) / 2;
+                        const midY = (hand1.y + hand2.y) / 2;
+
+                        // Map 2D midpoint to 3D space, then shift the cluster upward.
+                        const targetPos = mapScreenToWorld(midX, midY);
+                        targetPos.y += CLUSTER_Y_OFFSET;
+                        dandelionCluster.position.lerp(targetPos, 0.2);
+
+                        const dist = Math.sqrt(Math.pow(hand1.x - hand2.x, 2) + Math.pow(hand1.y - hand2.y, 2));
+                        const targetScale = Math.max(0.5, dist * 5);
+                        dandelionCluster.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), 0.2);
+                    } else if (openHands.length === 1 && fistHands.length === 1) {
+                        interactionMode = 'attract';
+                        blowTriggered = false;
+                        oneFingerStableFrames = 0;
+                        updateSeedFormation(0.0);
+
+                        const openPalmFocus = getOpenPalmFocusPoint(openHands[0].landmarks);
+                        const openPalmPos = mapScreenToWorld(openPalmFocus.x, openPalmFocus.y);
+                        openPalmPos.y += CLUSTER_Y_OFFSET;
+                        dandelionCluster.position.lerp(openPalmPos, 0.25);
+                        lockedAttractPos.copy(dandelionCluster.position);
+
+                        dandelionCluster.scale.lerp(new THREE.Vector3(0.9, 0.9, 0.9), 0.2);
+                    } else if (openHands.length === 1 && oneFingerHands.length === 1) {
+                        interactionMode = 'blow-ready';
+                        updateSeedFormation(0.0);
+                        dandelionCluster.position.lerp(lockedAttractPos, 0.4);
+                        dandelionCluster.scale.lerp(new THREE.Vector3(0.9, 0.9, 0.9), 0.2);
+
+                        const oneFingerPose = oneFingerHands[0].pose;
+                        const now = performance.now();
+                        if (oneFingerPose.isOneFinger) {
+                            oneFingerStableFrames += 1;
+                        } else {
+                            oneFingerStableFrames = 0;
+                        }
+
+                        if (oneFingerPose.isOneFinger && oneFingerStableFrames >= MIN_ONE_FINGER_FRAMES && !blowTriggered && now - lastBlowAt > BLOW_COOLDOWN_MS) {
+                            const fingerTip = oneFingerHands[0].landmarks[8] || oneFingerHands[0].landmarks[0];
+                            const blowWorldPos = mapScreenToWorld(fingerTip.x, fingerTip.y);
+                            blowWorldPos.y += CLUSTER_Y_OFFSET;
+                            triggerFlyAway(blowWorldPos);
+                            blowTriggered = true;
+                            lastBlowAt = now;
+                        }
+                    } else {
+                        interactionMode = 'normal';
+                        blowTriggered = false;
+                        oneFingerStableFrames = 0;
+                        lockedAttractPos.copy(dandelionCluster.position);
+                        updateSeedFormation(1.0);
+
+                        const midX = (hand1.x + hand2.x) / 2;
+                        const midY = (hand1.y + hand2.y) / 2;
+                        const targetPos = mapScreenToWorld(midX, midY);
+                        targetPos.y += CLUSTER_Y_OFFSET;
+                        dandelionCluster.position.lerp(targetPos, 0.2);
+                    }
+
+                } else {
+                    interactionMode = 'idle';
+                    blowTriggered = false;
+                    oneFingerStableFrames = 0;
+                    lockedAttractPos.copy(dandelionCluster.position);
+                    dandelionCluster.visible = false;
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Handle window resizing
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
