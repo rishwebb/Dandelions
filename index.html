@@ -321,20 +321,36 @@
             startWebcam();
         }
 
-        function startWebcam() {
-            navigator.mediaDevices.getUserMedia({ 
-                video: { 
-                    width: { ideal: 3840 }, 
-                    height: { ideal: 2160 }, 
-                    frameRate: { ideal: 60 } 
-                } 
-            }).then((stream) => {
+        async function startWebcam() {
+            const preferredFrontCamera = {
+                video: {
+                    facingMode: { ideal: "user" },
+                    width: { ideal: 3840 },
+                    height: { ideal: 2160 },
+                    frameRate: { ideal: 60 }
+                }
+            };
+
+            const fallbackAnyCamera = {
+                video: {
+                    width: { ideal: 3840 },
+                    height: { ideal: 2160 },
+                    frameRate: { ideal: 60 }
+                }
+            };
+
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia(preferredFrontCamera);
                 video.srcObject = stream;
-                video.addEventListener("loadeddata", () => {
-                    webcamRunning = true;
-                    loadingText.style.display = "none"; // Hide loading text
-                    animate(); // Start the loop
-                });
+            } catch (err) {
+                const stream = await navigator.mediaDevices.getUserMedia(fallbackAnyCamera);
+                video.srcObject = stream;
+            }
+
+            video.addEventListener("loadeddata", () => {
+                webcamRunning = true;
+                loadingText.style.display = "none"; // Hide loading text
+                animate(); // Start the loop
             });
         }
 
